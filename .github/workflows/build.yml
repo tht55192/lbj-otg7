@@ -1,1149 +1,257 @@
-name: Build LBJ OTG APK (Android 7)
-
-on:
-  push:
-  workflow_dispatch:
-
+name: lbj7
+on: [push, workflow_dispatch]
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-
-      - uses: android-actions/setup-android@v3
-
-      - name: Install SDK components
-        run: |
-          yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager "platforms;android-34" "build-tools;34.0.0" "ndk;25.2.9519653" "cmake;3.22.1"
-
-      - uses: gradle/actions/setup-gradle@v3
-        with:
-          gradle-version: 8.7
-
-      - name: Generate all project files and build APK
-        run: |
-          mkdir -p app/src/main/java/com/example/lbj
-          mkdir -p app/src/main/res/layout
-          mkdir -p app/src/main/cpp
-
-          cat <<'EOF' > settings.gradle
-          pluginManagement {
-              repositories {
-                  google()
-                  mavenCentral()
-                  gradlePluginPortal()
-              }
+    - uses: actions/checkout@v4
+    - uses: actions/setup-java@v5
+      with: {distribution: temurin, java-version: '17'}
+    - uses: gradle/actions/setup-gradle@v4
+      with: {gradle-version: 8.7}
+    - run: |
+        set -e
+        export ANDROID_SDK_ROOT=$HOME/android-sdk
+        export ANDROID_HOME=$ANDROID_SDK_ROOT
+        mkdir -p $ANDROID_SDK_ROOT/cmdline-tools
+        cd $ANDROID_SDK_ROOT/cmdline-tools
+        curl -sSLo t.zip https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+        unzip -q t.zip
+        mv cmdline-tools latest
+        export PATH=$ANDROID_SDK_ROOT/cmdline-tools/latest/bin:$PATH
+        yes | sdkmanager --licenses >/dev/null || true
+        sdkmanager "platforms;android-34" "build-tools;34.0.0" "ndk;25.2.9519653" "cmake;3.22.1" >/dev/null
+        cd $GITHUB_WORKSPACE
+        mkdir -p app/src/main/java/com/example/lbj app/src/main/cpp
+        cat <<'EOF' > settings.gradle
+        pluginManagement{repositories{google();mavenCentral();gradlePluginPortal()}}
+        dependencyResolutionManagement{repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS);repositories{google();mavenCentral()}}
+        rootProject.name='lbj'
+        include ':app'
+        EOF
+        cat <<'EOF' > build.gradle
+        plugins{id 'com.android.application' version '8.5.2' apply false;id 'org.jetbrains.kotlin.android' version '1.9.24' apply false}
+        EOF
+        cat <<'EOF' > gradle.properties
+        org.gradle.jvmargs=-Xmx2g
+        EOF
+        cat <<'EOF' > app/build.gradle
+        plugins{id 'com.android.application';id 'org.jetbrains.kotlin.android'}
+        android{
+          namespace 'com.example.lbj'
+          compileSdk 34
+          defaultConfig{
+            applicationId 'com.example.lbj'
+            minSdk 24
+            targetSdk 25
+            ndk{abiFilters 'arm64-v8a','armeabi-v7a'}
+            externalNativeBuild{cmake{cppFlags '-std=c++17'}}
           }
-          dependencyResolutionManagement {
-              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
-              repositories {
-                  google()
-                  mavenCentral()
-              }
+          externalNativeBuild{cmake{path 'src/main/cpp/CMakeLists.txt';version '3.22.1'}}
+          compileOptions{sourceCompatibility JavaVersion.VERSION_17;targetCompatibility JavaVersion.VERSION_17}
+          kotlinOptions{jvmTarget='17'}
+        }
+        EOF
+        cat <<'EOF' > app/src/main/AndroidManifest.xml
+        <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+        <uses-feature android:name="android.hardware.usb.host"/>
+        <uses-permission android:name="android.permission.WAKE_LOCK"/>
+        <application android:label="LBJ7">
+        <activity android:name=".MainActivity" android:exported="true" android:configChanges="orientation|screenSize|keyboardHidden">
+        <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+        </activity></application></manifest>
+        EOF
+        cat <<'EOF' > app/src/main/java/com/example/lbj/MainActivity.kt
+        package com.example.lbj
+        import android.app.*
+        import android.content.*
+        import android.hardware.usb.*
+        import android.os.*
+        import android.view.*
+        import android.widget.*
+        import java.nio.charset.Charset
+        import kotlin.concurrent.thread
+        data class LbjMessage(val train:String,val speedKmh:String,val kmMarker:String,val locoType:String,val locoSerial:String,val routeHex:String,val longitude:Double,val latitude:Double,val positionValid:Boolean,val paired:Boolean,val valid:Boolean){
+          val route:String by lazy{try{val b=ByteArray(routeHex.length/2){routeHex.substring(it*2,it*2+2).toInt(16).toByte()};String(b,Charset.forName("GBK")).trim{it<=' '||it=='\u0000'}}catch(_:Exception){""}}
+        }
+        object LbjNative{
+          init{System.loadLibrary("lbjdecoder")}
+          external fun startUsb(fd:Int,pid:Int,sr:Int,cf:Double,tf:Double):Int
+          external fun stopUsb()
+          external fun pollMessages():Array<LbjMessage>?
+        }
+        class MainActivity:Activity(){
+          lateinit var tv:TextView; lateinit var btn:Button; lateinit var um:UsbManager
+          var running=false; var th:Thread?=null; var conn:UsbDeviceConnection?=null; var wl:PowerManager.WakeLock?=null
+          val act="com.example.lbj.USB"
+          val rx=object:BroadcastReceiver(){
+            override fun onReceive(c:Context,i:Intent){
+              if(i.action!=act)return
+              val d=i.getParcelableExtra(UsbManager.EXTRA_DEVICE) as? UsbDevice
+              if(d!=null&&i.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED,false))go(d) else log("拒绝权限")
+            }
           }
-          rootProject.name = "LbjOtg"
-          include ':app'
-          EOF
-
-          cat <<'EOF' > build.gradle
-          plugins {
-              id 'com.android.application' version '8.5.2' apply false
-              id 'org.jetbrains.kotlin.android' version '1.9.24' apply false
+          override fun onCreate(b:Bundle?){
+            super.onCreate(b)
+            val ll=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(24,24,24,24)}
+            btn=Button(this).apply{text="开始 OTG 解码 (821.2375MHz)";setOnClickListener{if(!running)find()else stop()}}
+            tv=TextView(this).apply{textSize=12f;typeface=android.graphics.Typeface.MONOSPACE}
+            ll.addView(btn);ll.addView(ScrollView(this).apply{addView(tv)},LinearLayout.LayoutParams(-1,0,1f))
+            setContentView(ll)
+            um=getSystemService(Context.USB_SERVICE) as UsbManager
+            registerReceiver(rx,IntentFilter(act))
           }
-          EOF
-
-          cat <<'EOF' > gradle.properties
-          android.useAndroidX=true
-          org.gradle.jvmargs=-Xmx2048m
-          EOF
-
-          cat <<'EOF' > app/build.gradle
-          plugins {
-              id 'com.android.application'
-              id 'org.jetbrains.kotlin.android'
+          override fun onDestroy(){stop();try{unregisterReceiver(rx)}catch(_:Exception){};super.onDestroy()}
+          fun find(){
+            val ds=um.deviceList.values
+            ds.forEach{log("USB ${it.vendorId.toString(16)}:${it.productId.toString(16)}")}
+            val d=ds.firstOrNull{it.vendorId==0x0bda}?:ds.firstOrNull()
+            if(d==null){log("未找到SDR");return}
+            if(um.hasPermission(d))go(d) else{
+              val pi=PendingIntent.getBroadcast(this,0,Intent(act).setPackage(packageName),PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+              um.requestPermission(d,pi);log("请点允许USB权限")
+            }
           }
-
-          android {
-              namespace 'com.example.lbj'
-              compileSdk 34
-              ndkVersion "25.2.9519653"
-
-              defaultConfig {
-                  applicationId "com.example.lbj"
-                  minSdk 24
-                  targetSdk 25
-                  versionCode 1
-                  versionName "1.0-android7"
-                  ndk { abiFilters "arm64-v8a", "armeabi-v7a" }
-                  externalNativeBuild {
-                      cmake { cppFlags "-std=c++17" }
-                  }
-              }
-
-              externalNativeBuild {
-                  cmake {
-                      path "src/main/cpp/CMakeLists.txt"
-                      version "3.22.1"
-                  }
-              }
-
-              compileOptions {
-                  sourceCompatibility JavaVersion.VERSION_17
-                  targetCompatibility JavaVersion.VERSION_17
-              }
-              kotlinOptions {
-                  jvmTarget = '17'
-              }
+          fun go(d:UsbDevice){
+            conn?.close();conn=um.openDevice(d);val c=conn?:run{log("open失败");return}
+            val r=LbjNative.startUsb(c.fileDescriptor,d.productId,240000,821137500.0,821237500.0)
+            if(r!=0){log("启动失败:$r");c.close();conn=null;return}
+            try{wl=(getSystemService(Context.POWER_SERVICE) as PowerManager).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"lbj").apply{acquire(3600000)}}catch(_:Exception){}
+            running=true;btn.text="停止解码"
+            th=thread{while(running){LbjNative.pollMessages()?.forEach{m->runOnUiThread{log("[${if(m.paired)"配对" else "单条"}] 车=${m.train} 速=${m.speedKmh} 标=${m.kmMarker} 型=${m.locoType} 号=${m.locoSerial} 线=${m.route} 位=${if(m.positionValid)"%.4f,%.4f".format(m.longitude,m.latitude) else "-"}")}};try{Thread.sleep(300)}catch(_:Exception){break}}}
           }
-
-          dependencies {
-              implementation 'androidx.core:core-ktx:1.12.0'
-              implementation 'androidx.appcompat:appcompat:1.6.1'
-              implementation 'com.google.android.material:material:1.11.0'
+          fun stop(){
+            if(!running)return;running=false;LbjNative.stopUsb();th?.interrupt();th=null
+            try{wl?.let{if(it.isHeld)it.release()}}catch(_:Exception){};wl=null
+            conn?.close();conn=null;btn.text="开始 OTG 解码 (821.2375MHz)";log("已停止")
           }
-          EOF
-
-          cat <<'EOF' > app/src/main/AndroidManifest.xml
-          <?xml version="1.0" encoding="utf-8"?>
-          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-
-              <uses-feature android:name="android.hardware.usb.host" />
-              <uses-permission android:name="android.permission.WAKE_LOCK" />
-              <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
-
-              <application
-                  android:allowBackup="true"
-                  android:label="LBJ OTG (Android 7)"
-                  android:theme="@style/Theme.AppCompat.Light.DarkActionBar">
-
-                  <activity
-                      android:name=".MainActivity"
-                      android:configChanges="orientation|screenSize|keyboardHidden"
-                      android:exported="true">
-                      <intent-filter>
-                          <action android:name="android.intent.action.MAIN" />
-                          <category android:name="android.intent.category.LAUNCHER" />
-                      </intent-filter>
-                  </activity>
-
-              </application>
-          </manifest>
-          EOF
-
-          cat <<'EOF' > app/src/main/res/layout/activity_main.xml
-          <?xml version="1.0" encoding="utf-8"?>
-          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-              android:layout_width="match_parent"
-              android:layout_height="match_parent"
-              android:orientation="vertical"
-              android:padding="12dp">
-
-              <Button
-                  android:id="@+id/btnStart"
-                  android:layout_width="match_parent"
-                  android:layout_height="wrap_content"
-                  android:text="开始 OTG 解码 (821.2375 MHz)" />
-
-              <ScrollView
-                  android:layout_width="match_parent"
-                  android:layout_height="0dp"
-                  android:layout_weight="1"
-                  android:layout_marginTop="8dp">
-
-                  <TextView
-                      android:id="@+id/tvLog"
-                      android:layout_width="match_parent"
-                      android:layout_height="wrap_content"
-                      android:textSize="12sp"
-                      android:fontFamily="monospace" />
-              </ScrollView>
-
-          </LinearLayout>
-          EOF
-
-          cat <<'EOF' > app/src/main/java/com/example/lbj/LbjMessage.kt
-          package com.example.lbj
-
-          import java.nio.charset.Charset
-
-          data class LbjMessage(
-              val train: String,
-              val speedKmh: String,
-              val kmMarker: String,
-              val locoType: String,
-              val locoSerial: String,
-              val routeHex: String,
-              val longitude: Double,
-              val latitude: Double,
-              val positionValid: Boolean,
-              val paired: Boolean,
-              val valid: Boolean
-          ) {
-              val route: String by lazy {
-                  try {
-                      val bytes = ByteArray(routeHex.length / 2) { i ->
-                          routeHex.substring(i * 2, i * 2 + 2).toInt(16).toByte()
-                      }
-                      String(bytes, Charset.forName("GBK")).trim { it <= ' ' || it == '\u0000' }
-                  } catch (_: Exception) {
-                      ""
-                  }
-              }
+          fun log(s:String){tv.append("$s\n")}
+        }
+        EOF
+        cat <<'EOF' > app/src/main/cpp/CMakeLists.txt
+        cmake_minimum_required(VERSION 3.18)
+        project(l C CXX)
+        set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+        include(FetchContent)
+        set(LIBUSB_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+        set(LIBUSB_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+        set(LIBUSB_ENABLE_UDEV OFF CACHE BOOL "" FORCE)
+        set(LIBUSB_BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+        FetchContent_Declare(libusb URL https://github.com/libusb/libusb/archive/refs/tags/v1.0.27.tar.gz)
+        FetchContent_MakeAvailable(libusb)
+        FetchContent_Declare(rtl URL https://github.com/librtlsdr/librtlsdr/archive/refs/tags/v0.6.0.tar.gz)
+        FetchContent_Populate(rtl)
+        execute_process(COMMAND python3 -c [=[
+        import sys
+        p=sys.argv[1]
+        s=open(p).read()
+        s=s.replace('#include "rtl-sdr.h"','#include "rtl-sdr.h"\n#include <stdint.h>\nstatic int gfd=-1;void rtlsdr_set_wrap_fd(int f){gfd=f;}')
+        s=s.replace('libusb_init(&dev->ctx);','if(gfd>=0)libusb_set_option(NULL,LIBUSB_OPTION_NO_DEVICE_DISCOVERY);libusb_init(&dev->ctx);')
+        a=s.index('device_count = libusb_get_device_list')
+        b=s.index('r = libusb_claim_interface')
+        s=s[:a]+'if(gfd>=0){r=libusb_wrap_sys_device(dev->ctx,(intptr_t)gfd,&dev->devh);if(r<0){libusb_exit(dev->ctx);free(dev);return r;}}else{device_count=libusb_get_device_list(dev->ctx,&list);if(device_count<0){libusb_exit(dev->ctx);free(dev);return -1;}for(i=0;i<device_count;i++){device=list[i];libusb_get_device_descriptor(device,&dd);if(dd.idVendor==0x0bda){r=libusb_open(device,&dev->devh);if(r<0){libusb_free_device_list(list,1);libusb_exit(dev->ctx);free(dev);return r;}break;}}libusb_free_device_list(list,1);if(!dev->devh){libusb_exit(dev->ctx);free(dev);return -1;}}\n'+s[b:]
+        s=s.replace('enum rtlsdr_tuner rtlsdr_get_tuner_type(rtlsdr_dev_t *dev)\n{','enum rtlsdr_tuner rtlsdr_get_tuner_type(rtlsdr_dev_t *dev)\n{if(gfd>=0)return RTLSDR_TUNER_FC0013;')
+        open(p,'w').write(s)
+        ]=] ${rtl_SOURCE_DIR}/src/librtlsdr.c RESULT_VARIABLE rv)
+        if(rv) message(FATAL_ERROR "patch fail")
+        add_library(rtlsdr STATIC ${rtl_SOURCE_DIR}/src/librtlsdr.c ${rtl_SOURCE_DIR}/src/tuner_e4k.c ${rtl_SOURCE_DIR}/src/tuner_fc0012.c ${rtl_SOURCE_DIR}/src/tuner_fc0013.c ${rtl_SOURCE_DIR}/src/tuner_fc2580.c ${rtl_SOURCE_DIR}/src/tuner_r82xx.c)
+        target_include_directories(rtlsdr PUBLIC ${rtl_SOURCE_DIR}/include ${rtl_SOURCE_DIR}/src ${libusb_SOURCE_DIR}/libusb)
+        target_link_libraries(rtlsdr PUBLIC usb-1.0 m)
+        add_library(lbjdecoder SHARED lbj_jni.cpp)
+        target_compile_options(lbjdecoder PRIVATE -O2)
+        target_link_libraries(lbjdecoder rtlsdr log android m)
+        EOF
+        cat <<'EOF' > app/src/main/cpp/lbj_jni.cpp
+        #include <jni.h>
+        #include <android/log.h>
+        #include <complex>
+        #include <vector>
+        #include <string>
+        #include <thread>
+        #include <mutex>
+        #include <memory>
+        #include <atomic>
+        #include <cmath>
+        #include <algorithm>
+        extern "C" {
+        #include "rtl-sdr.h"
+        void rtlsdr_set_wrap_fd(int);
+        }
+        using namespace std;
+        constexpr uint32_t SYNC=0x7CD215D8,IDLE=0x7A89C197,ADDR=1234000>>3;
+        struct Msg{string tr,sp,km,lt,ls,rh;double lon=0,lat=0;bool pv=0,pr=0,v=0;};
+        static uint32_t pm(uint32_t v){uint32_t r=v&0x7FFFFFFF;for(int i=30;i>=10;--i)if(r&(1u<<i))r^=(0x769u<<(i-10));return r&0x3FF;}
+        static bool bch(uint32_t cw,uint32_t&o){
+          uint32_t s=pm((cw>>1)&0x7FFFFFFF);
+          if(!s){if(!__builtin_parity(cw)){o=cw;return 1;}return 0;}
+          for(int b=0;b<31;++b)if(pm(1u<<b)==s){uint32_t f=cw^(1u<<(b+1));if(!__builtin_parity(f)&&!pm((f>>1)&0x7FFFFFFF)){o=f;return 1;}}
+          for(int i=0;i<31;++i)for(int j=i+1;j<31;++j)if((pm(1u<<i)^pm(1u<<j))==s){uint32_t f=cw^(1u<<(i+1))^(1u<<(j+1));if(!__builtin_parity(f)&&!pm((f>>1)&0x7FFFFFFF)){o=f;return 1;}}
+          return 0;
+        }
+        static char nc(uint8_t v){if(v<=9)return '0'+v;static char t[]="*U -)( ";return (v>=10&&v<=15)?t[v-10]:' ';}
+        static void dn(uint32_t cw,vector<uint8_t>&o){if(cw&0x80000000u){uint32_t d=(cw>>11)&0xFFFFF;for(int g=4;g>=0;--g)o.push_back((d>>(g*4))&15);}}
+        static string ch(const vector<uint8_t>&n,size_t a,size_t l){string s;for(size_t i=0;i<l&&a+i<n.size();++i)s+=nc(n[a+i]);return s;}
+        static string hx(const vector<uint8_t>&n,size_t a,size_t l){static const char*h="0123456789ABCDEF";string s;for(size_t i=0;i<l&&a+i<n.size();++i)s+=h[n[a+i]&15];return s;}
+        static string tr(string s){while(!s.empty()&&s.front()==' ')s.erase(0,1);while(!s.empty()&&s.back()==' ')s.pop_back();return s;}
+        struct Dec{
+          double ir,cf,tf;complex<double> ph{1,0},st;double di=0,dq=0,pi=0,pq=0,sm=0,rm=0,ns=0,pt=0;int dc=0,mc=0,bp=0,bi=0;vector<double>sb;bool sy=0,pol=0,hb=0;uint32_t reg=0,w[16]{};Msg pb;
+          Dec(double a,double b,double c):ir(a),cf(b),tf(c){double x=2*M_PI*(tf-cf)/ir;st={cos(x),sin(x)};}
+          vector<Msg> feed(const uint8_t*q,size_t n){
+            vector<Msg> o;
+            for(size_t k=0;k<n;++k){
+              complex<double> z{(q[2*k]-127.5)/128.0,(q[2*k+1]-127.5)/128.0};z*=ph;ph*=st;di+=z.real();dq+=z.imag();
+              if(++dc==5){double ai=di/5,aq=dq/5;di=dq=0;dc=0;ns+=1.0/48000;step(ai,aq,o);}
+            }
+            return o;
           }
-          EOF
-
-          cat <<'EOF' > app/src/main/java/com/example/lbj/LbjNative.kt
-          package com.example.lbj
-
-          object LbjNative {
-              init {
-                  System.loadLibrary("lbjdecoder")
+          void step(double i,double q,vector<Msg>&o){
+            double cr=pi*q-pq*i,dt=pi*i+pq*q;pi=i;pq=q;double ds=atan2(cr,dt);sm=sm*.75+ds*.25;
+            if(mc<4800){rm=(rm*mc+sm)/++mc;}else rm=rm*.999+sm*.001;
+            sb.push_back(sm-rm);if(sb.size()>2600)sb.erase(sb.begin(),sb.begin()+1200);
+            if(!sy){
+              if(sb.size()<1320)return;int e=sb.size()-1;
+              for(int p=0;p<40;++p)for(int l=0;l<2;++l){
+                uint32_t ww=0;for(int k=31;k>=0;--k){int c=e-p-k*40;double v=0;for(int d=-2;d<=2;++d){int x=c+d;if(x>=0&&x<(int)sb.size())v+=sb[x];}bool b=v>0;if(l)b=!b;ww=(ww<<1)|b;}
+                if(__builtin_popcount(ww^SYNC)<=3){sy=1;pol=l;bp=p;bi=0;reg=0;return;}
               }
-
-              external fun startUsb(
-                  fd: Int,
-                  pid: Int,
-                  sampleRate: Int,
-                  centerFreq: Double,
-                  targetFreq: Double
-              ): Int
-
-              external fun stopUsb()
-              external fun pollMessages(): Array<LbjMessage>?
+            }else{
+              if(bp>=40){bp-=40;int c=sb.size()-1-bp;double v=0;for(int k=-2;k<=2;++k){int x=c+k;if(x>=0&&x<(int)sb.size())v+=sb[x];}reg=(reg<<1)|((v>0)^pol);bit(reg,o);}
+              bp++;
+            }
           }
-          EOF
-
-          cat <<'EOF' > app/src/main/java/com/example/lbj/MainActivity.kt
-          package com.example.lbj
-
-          import android.app.PendingIntent
-          import android.content.BroadcastReceiver
-          import android.content.Context
-          import android.content.Intent
-          import android.content.IntentFilter
-          import android.hardware.usb.UsbDevice
-          import android.hardware.usb.UsbDeviceConnection
-          import android.hardware.usb.UsbManager
-          import android.os.Build
-          import android.os.Bundle
-          import android.os.PowerManager
-          import android.widget.Button
-          import android.widget.TextView
-          import androidx.appcompat.app.AppCompatActivity
-          import kotlin.concurrent.thread
-
-          class MainActivity : AppCompatActivity() {
-
-              private lateinit var tvLog: TextView
-              private lateinit var btnStart: Button
-              private lateinit var usbManager: UsbManager
-
-              private var running = false
-              private var pollThread: Thread? = null
-              private var usbConn: UsbDeviceConnection? = null
-              private var wakeLock: PowerManager.WakeLock? = null
-
-              private val actionUsbPermission = "com.example.lbj.USB_PERMISSION"
-
-              private val permissionReceiver = object : BroadcastReceiver() {
-                  override fun onReceive(context: Context, intent: Intent) {
-                      if (intent.action != actionUsbPermission) return
-                      val device: UsbDevice? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                          intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
-                      } else {
-                          @Suppress("DEPRECATION")
-                          intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
-                      }
-                      val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
-                      if (device != null && granted) {
-                          startWithDevice(device)
-                      } else {
-                          log("USB 权限被拒绝")
-                      }
-                  }
-              }
-
-              override fun onCreate(savedInstanceState: Bundle?) {
-                  super.onCreate(savedInstanceState)
-                  setContentView(R.layout.activity_main)
-
-                  tvLog = findViewById(R.id.tvLog)
-                  btnStart = findViewById(R.id.btnStart)
-                  usbManager = getSystemService(Context.USB_SERVICE) as UsbManager
-
-                  val filter = IntentFilter(actionUsbPermission)
-                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                      registerReceiver(permissionReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
-                  } else {
-                      registerReceiver(permissionReceiver, filter)
-                  }
-
-                  btnStart.setOnClickListener {
-                      if (!running) {
-                          findAndRequestDevice()
-                      } else {
-                          stopDecode()
-                      }
-                  }
-              }
-
-              override fun onDestroy() {
-                  stopDecode()
-                  try {
-                      unregisterReceiver(permissionReceiver)
-                  } catch (_: Exception) {
-                  }
-                  super.onDestroy()
-              }
-
-              private fun findAndRequestDevice() {
-                  val devices = usbManager.deviceList.values
-                  devices.forEach {
-                      log("发现 USB: VID=${it.vendorId.toHex()} PID=${it.productId.toHex()} ${it.deviceName}")
-                  }
-
-                  val dev = devices.firstOrNull { it.vendorId == 0x0bda }
-                      ?: devices.firstOrNull()
-                  if (dev == null) {
-                      log("没找到 RTL-SDR。确认 OTG 线和棒子已插好。")
-                      return
-                  }
-
-                  log("选中设备: VID=${dev.vendorId.toHex()} PID=${dev.productId.toHex()}")
-
-                  if (usbManager.hasPermission(dev)) {
-                      startWithDevice(dev)
-                  } else {
-                      val intent = Intent(actionUsbPermission).apply { setPackage(packageName) }
-                      val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                          PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                      } else {
-                          PendingIntent.FLAG_UPDATE_CURRENT
-                      }
-                      val pi = PendingIntent.getBroadcast(this, 0, intent, flags)
-                      usbManager.requestPermission(dev, pi)
-                      log("等待 USB 授权弹窗…请点“确定”")
-                  }
-              }
-
-              private fun startWithDevice(device: UsbDevice) {
-                  usbConn?.close()
-                  usbConn = usbManager.openDevice(device)
-                  val conn = usbConn
-                  if (conn == null) {
-                      log("openDevice 失败")
-                      return
-                  }
-
-                  val fd = conn.fileDescriptor
-                  log("USB fd=$fd，启动解码…")
-
-                  val sampleRate = 240000
-                  val targetFreq = 821237500.0
-                  val hwCenterFreq = 821137500.0
-
-                  val r = LbjNative.startUsb(fd, device.productId, sampleRate, hwCenterFreq, targetFreq)
-                  if (r != 0) {
-                      log("启动失败，错误码 $r")
-                      conn.close()
-                      usbConn = null
-                      return
-                  }
-
-                  acquireWakeLock()
-                  running = true
-                  btnStart.text = "停止解码"
-
-                  pollThread = thread(name = "lbj-poll") {
-                      while (running) {
-                          val arr = LbjNative.pollMessages()
-                          if (arr != null && arr.isNotEmpty()) {
-                              arr.forEach { m ->
-                                  runOnUiThread { log(formatMessage(m)) }
-                              }
-                          }
-                          try {
-                              Thread.sleep(300)
-                          } catch (_: InterruptedException) {
-                              break
-                          }
-                      }
-                  }
-              }
-
-              private fun acquireWakeLock() {
-                  try {
-                      val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-                      wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "LbjOtg:Decode").apply {
-                          setReferenceCounted(false)
-                          acquire(60 * 60 * 1000L)
-                      }
-                  } catch (_: Exception) {
-                  }
-              }
-
-              private fun releaseWakeLock() {
-                  try {
-                      wakeLock?.let { if (it.isHeld) it.release() }
-                  } catch (_: Exception) {
-                  }
-                  wakeLock = null
-              }
-
-              private fun stopDecode() {
-                  if (!running) return
-                  running = false
-                  LbjNative.stopUsb()
-                  pollThread?.interrupt()
-                  pollThread = null
-                  releaseWakeLock()
-                  usbConn?.close()
-                  usbConn = null
-                  btnStart.text = "开始 OTG 解码 (821.2375 MHz)"
-                  log("已停止")
-              }
-
-              private fun formatMessage(m: LbjMessage): String {
-                  val sb = StringBuilder()
-                  sb.append("[${if (m.paired) "配对" else "单条"}] ")
-                  if (m.train.isNotEmpty()) {
-                      sb.append("车次=${m.train} 速度=${m.speedKmh}km/h 公里标=${m.kmMarker} ")
-                  }
-                  if (m.locoType.isNotEmpty() || m.locoSerial.isNotEmpty()) {
-                      sb.append("机型=${m.locoType} 序列=${m.locoSerial} ")
-                  }
-                  if (m.route.isNotEmpty()) {
-                      sb.append("线路=${m.route} ")
-                  }
-                  if (m.positionValid) {
-                      sb.append("位置=%.4f,%.4f ".format(m.longitude, m.latitude))
-                  }
-                  return sb.toString()
-              }
-
-              private fun log(s: String) {
-                  tvLog.append("$s\n")
-              }
-
-              private fun Int.toHex(): String = "0x%04X".format(this)
+          void bit(uint32_t r,vector<Msg>&o){
+            if(++bi%32==0){
+              int k=bi/32-1;uint32_t f;
+              if(k<16)w[k]=bch(r,f)?f:IDLE;
+              else{flush(o);bi=0;sy=__builtin_popcount(r^SYNC)<=3;}
+            }
           }
-          EOF
-
-          cat <<'EOF' > app/src/main/cpp/CMakeLists.txt
-          cmake_minimum_required(VERSION 3.18)
-          project(lbjdecoder C CXX)
-
-          set(CMAKE_POSITION_INDEPENDENT_CODE ON CACHE BOOL "" FORCE)
-          include(FetchContent)
-
-          set(LIBUSB_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
-          set(LIBUSB_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-          set(LIBUSB_ENABLE_UDEV OFF CACHE BOOL "" FORCE)
-          set(LIBUSB_BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
-
-          FetchContent_Declare(
-              libusb
-              URL https://github.com/libusb/libusb/archive/refs/tags/v1.0.27.tar.gz
-          )
-          FetchContent_MakeAvailable(libusb)
-
-          FetchContent_Declare(
-              rtl_sdr
-              URL https://github.com/librtlsdr/librtlsdr/archive/refs/tags/v0.6.0.tar.gz
-          )
-          FetchContent_Populate(rtl_sdr)
-
-          execute_process(
-              COMMAND ${CMAKE_COMMAND}
-                  -DLIBRTL_SRC=${rtl_sdr_SOURCE_DIR}/src/librtlsdr.c
-                  -P ${CMAKE_CURRENT_SOURCE_DIR}/patch_librtlsdr.cmake
-          )
-
-          add_library(rtlsdr STATIC
-              ${rtl_sdr_SOURCE_DIR}/src/librtlsdr.c
-              ${rtl_sdr_SOURCE_DIR}/src/tuner_e4k.c
-              ${rtl_sdr_SOURCE_DIR}/src/tuner_fc0012.c
-              ${rtl_sdr_SOURCE_DIR}/src/tuner_fc0013.c
-              ${rtl_sdr_SOURCE_DIR}/src/tuner_fc2580.c
-              ${rtl_sdr_SOURCE_DIR}/src/tuner_r82xx.c
-          )
-
-          target_include_directories(rtlsdr PUBLIC
-              ${rtl_sdr_SOURCE_DIR}/include
-              ${rtl_sdr_SOURCE_DIR}/src
-              ${libusb_SOURCE_DIR}/libusb
-          )
-
-          target_link_libraries(rtlsdr PUBLIC usb-1.0 m)
-
-          add_library(lbjdecoder SHARED
-              lbj_jni.cpp
-              lbj_decoder.cpp
-          )
-
-          target_compile_options(lbjdecoder PRIVATE -O2 -Wall)
-          target_link_libraries(lbjdecoder rtlsdr log android m)
-          EOF
-
-          cat <<'EOF' > app/src/main/cpp/patch_librtlsdr.cmake
-          if(NOT DEFINED LIBRTL_SRC)
-              message(FATAL_ERROR "LIBRTL_SRC not set")
-          endif()
-
-          file(READ "${LIBRTL_SRC}" CONTENT)
-
-          if(CONTENT MATCHES "rtlsdr_set_wrap_fd")
-              message(STATUS "librtlsdr already patched")
-              return()
-          endif()
-
-          string(REPLACE
-              "#include \"rtl-sdr.h\""
-              "#include \"rtl-sdr.h\"\n#include <stdint.h>\nstatic int g_wrap_fd = -1;\nvoid rtlsdr_set_wrap_fd(int fd) { g_wrap_fd = fd; }"
-              CONTENT "${CONTENT}"
-          )
-
-          string(REPLACE
-              "libusb_init(&dev->ctx);"
-              "if (g_wrap_fd >= 0) libusb_set_option(NULL, LIBUSB_OPTION_NO_DEVICE_DISCOVERY);\n\tlibusb_init(&dev->ctx);"
-              CONTENT "${CONTENT}"
-          )
-
-          string(FIND "${CONTENT}" "device_count = libusb_get_device_list" POS_START)
-          string(FIND "${CONTENT}" "r = libusb_claim_interface" POS_END)
-          if(POS_START LESS 0 OR POS_END LESS 0)
-              message(FATAL_ERROR "librtlsdr patch anchors not found: ${POS_START}, ${POS_END}")
-          endif()
-
-          string(SUBSTRING "${CONTENT}" 0 ${POS_START} PART1)
-          string(SUBSTRING "${CONTENT}" ${POS_END} -1 PART2)
-
-          set(PATCH_BLOCK [=[
-          	if (g_wrap_fd >= 0) {
-          		r = libusb_wrap_sys_device(dev->ctx, (intptr_t)g_wrap_fd, &dev->devh);
-          		if (r < 0) {
-          			libusb_exit(dev->ctx);
-          			free(dev);
-          			return r;
-          		}
-          		dev->tuner_type = RTLSDR_TUNER_FC0013;
-          	} else {
-          		device_count = libusb_get_device_list(dev->ctx, &list);
-          		if (device_count < 0) {
-          			libusb_exit(dev->ctx);
-          			free(dev);
-          			return -ENODEV;
-          		}
-          		for (i = 0; i < (uint32_t)device_count; i++) {
-          			device = list[i];
-          			libusb_get_device_descriptor(device, &dd);
-          			if (dd.idVendor == 0x0bda) {
-          				r = libusb_open(device, &dev->devh);
-          				if (r < 0) {
-          					libusb_free_device_list(list, 1);
-          					libusb_exit(dev->ctx);
-          					free(dev);
-          					return r;
-          				}
-          				break;
-          			}
-          		}
-          		libusb_free_device_list(list, 1);
-          		if (!dev->devh) {
-          			libusb_exit(dev->ctx);
-          			free(dev);
-          			return -ENODEV;
-          		}
-          	}
-          ]=])
-
-          set(CONTENT "${PART1}${PATCH_BLOCK}${PART2}")
-          file(WRITE "${LIBRTL_SRC}" "${CONTENT}")
-          message(STATUS "librtlsdr patched OK for Android 7 OTG + FC0013")
-          EOF
-
-          cat <<'EOF' > app/src/main/cpp/bch.h
-          #pragma once
-          #include <cstdint>
-
-          static inline uint32_t polyMod31(uint32_t v) {
-              const uint32_t G = 0x769u;
-              uint32_t rem = v & 0x7FFFFFFFu;
-              for (int i = 30; i >= 10; --i) {
-                  if (rem & (1u << i)) {
-                      rem ^= (G << (i - 10));
-                  }
+          void flush(vector<Msg>&o){
+            for(int f=0;f<8;++f)for(int s=0;s<2;++s){
+              int i=2*f+s;uint32_t cw=w[i];
+              if(!(cw&0x80000000u)&&((cw>>13)&0x3FFFF)==ADDR){
+                vector<uint8_t> n;
+                if(f==0){for(int k=1;k<=3&&i+k<16;++k)dn(w[i+k],n);Msg m;if(n.size()<15)continue;m.tr=tr(ch(n,0,5));m.sp=tr(ch(n,6,3));m.km=tr(ch(n,10,5));if(m.tr.empty()||m.tr.find_first_not_of("0123456789")!=string::npos)continue;if(!m.sp.empty()&&(m.sp.find_first_not_of("0123456789")!=string::npos||stoi(m.sp)>400))continue;m.v=1;o.push_back(m);pb=m;hb=1;pt=ns;}
+                else if(f==2){for(int k=1;k<=10&&i+k<16;++k)dn(w[i+k],n);if(n.size()<47)continue;Msg d;d.lt=tr(ch(n,4,4));d.ls=tr(ch(n,8,4));d.rh=hx(n,14,16);string a=ch(n,30,3),b=ch(n,33,6),c=ch(n,39,2),e=ch(n,41,6);auto dg=[](string x){return !x.empty()&&x.find_first_not_of("0123456789")==string::npos;};if(dg(a)&&dg(b)&&dg(c)&&dg(e)){int ld=stoi(a),lm=stoi(b),ad=stoi(c),am=stoi(e);if(lm<600000&&am<600000){double lo=ld+(lm/10000.0)/60,la=ad+(am/10000.0)/60;if(lo>=70&&lo<=140&&la>=0&&la<=60){d.lon=lo;d.lat=la;d.pv=1;}}}d.v=1;if(hb&&ns-pt<=5){pb.lt=d.lt;pb.ls=d.ls;pb.rh=d.rh;pb.lon=d.lon;pb.lat=d.lat;pb.pv=d.pv;pb.pr=1;pb.v=1;o.push_back(pb);hb=0;}else o.push_back(d);}
               }
-              return rem & 0x3FFu;
+            }
           }
-
-          static inline uint32_t synOfSingleBit(int b) {
-              return polyMod31(1u << b);
-          }
-
-          static inline bool bchDecode(uint32_t cw, uint32_t &out) {
-              uint32_t cw31 = (cw >> 1) & 0x7FFFFFFFu;
-              uint32_t syn = polyMod31(cw31);
-
-              if (syn == 0) {
-                  if (__builtin_parity(cw) == 0) {
-                      out = cw;
-                      return true;
-                  }
-                  return false;
-              }
-
-              for (int b = 0; b < 31; ++b) {
-                  if (synOfSingleBit(b) == syn) {
-                      uint32_t fixed = cw ^ (1u << (b + 1));
-                      if (__builtin_parity(fixed) == 0 &&
-                          polyMod31((fixed >> 1) & 0x7FFFFFFFu) == 0) {
-                          out = fixed;
-                          return true;
-                      }
-                  }
-              }
-
-              for (int i = 0; i < 31; ++i) {
-                  for (int j = i + 1; j < 31; ++j) {
-                      if ((synOfSingleBit(i) ^ synOfSingleBit(j)) == syn) {
-                          uint32_t fixed = cw ^ (1u << (i + 1)) ^ (1u << (j + 1));
-                          if (__builtin_parity(fixed) == 0 &&
-                              polyMod31((fixed >> 1) & 0x7FFFFFFFu) == 0) {
-                              out = fixed;
-                              return true;
-                          }
-                      }
-                  }
-              }
-
-              return false;
-          }
-          EOF
-
-          cat <<'EOF' > app/src/main/cpp/pocsag.h
-          #pragma once
-          #include <cstdint>
-          #include <string>
-          #include <vector>
-
-          constexpr uint32_t kSyncWord    = 0x7CD215D8u;
-          constexpr uint32_t kIdleWord    = 0x7A89C197u;
-          constexpr int      kBatchWords  = 16;
-
-          constexpr uint32_t kLbjAddr18   = 1234000u >> 3;
-          constexpr int      kBasicFrame  = 0;
-          constexpr int      kDetailFrame = 2;
-
-          struct LbjMessage {
-              std::string train;
-              std::string speedKmh;
-              std::string kmMarker;
-
-              std::string locoType;
-              std::string locoSerial;
-              std::string routeHex;
-              double longitude = 0.0;
-              double latitude  = 0.0;
-              bool positionValid = false;
-              bool paired = false;
-              bool valid = false;
-          };
-
-          static inline char nibToChar(uint8_t v) {
-              if (v <= 9) return char('0' + v);
-              if (v == 10) return '*';
-              if (v == 11) return 'U';
-              if (v == 12) return ' ';
-              if (v == 13) return '-';
-              if (v == 14) return ')';
-              if (v == 15) return '(';
-              return ' ';
-          }
-
-          static inline void decodeDataCodewordNibbles(uint32_t cw, std::vector<uint8_t> &out) {
-              if ((cw & 0x80000000u) == 0) return;
-              uint32_t d = (cw >> 11) & 0xFFFFFu;
-              for (int g = 4; g >= 0; --g) {
-                  out.push_back(uint8_t((d >> (g * 4)) & 0x0Fu));
-              }
-          }
-
-          static inline std::string nibblesToChars(const std::vector<uint8_t> &n, size_t start, size_t len) {
-              std::string s;
-              for (size_t i = 0; i < len && start + i < n.size(); ++i) {
-                  s.push_back(nibToChar(n[start + i]));
-              }
-              return s;
-          }
-
-          static inline std::string nibblesToHex(const std::vector<uint8_t> &n, size_t start, size_t len) {
-              static const char *hex = "0123456789ABCDEF";
-              std::string s;
-              for (size_t i = 0; i < len && start + i < n.size(); ++i) {
-                  s.push_back(hex[n[start + i] & 0x0F]);
-              }
-              return s;
-          }
-
-          static inline std::string trimSpaces(std::string s) {
-              while (!s.empty() && s.front() == ' ') s.erase(s.begin());
-              while (!s.empty() && s.back() == ' ') s.pop_back();
-              return s;
-          }
-          EOF
-
-          cat <<'EOF' > app/src/main/cpp/lbj_decoder.h
-          #pragma once
-          #include <complex>
-          #include <vector>
-          #include <string>
-          #include "pocsag.h"
-
-          class LbjDecoder {
-          public:
-              LbjDecoder(double inputSampleRate, double hardwareCenterFreq, double targetFreq = 821237500.0);
-              std::vector<LbjMessage> feed(const uint8_t *iq, size_t nPairs);
-
-          private:
-              double inputRate_;
-              double centerFreq_;
-              double targetFreq_;
-              std::complex<double> mixerPhase_{1.0, 0.0};
-              std::complex<double> mixerStep_{1.0, 0.0};
-
-              double decI_ = 0.0, decQ_ = 0.0;
-              int decCount_ = 0;
-
-              double prevI_ = 0.0, prevQ_ = 0.0;
-              double smoothed_ = 0.0;
-              double runningMean_ = 0.0;
-              int meanCount_ = 0;
-
-              std::vector<double> softBuf_;
-              bool synced_ = false;
-              bool polarity_ = false;
-              int bitPhase_ = 0;
-              int bitIndexInBatch_ = 0;
-              uint32_t shiftReg_ = 0;
-              uint32_t codewords_[kBatchWords]{};
-
-              LbjMessage pendingBasic_;
-              bool hasPendingBasic_ = false;
-              double pendingTime_ = 0.0;
-              double nowSec_ = 0.0;
-
-              void process48k(double i, double q, std::vector<LbjMessage> &out);
-              bool tryFindSync(int &outPhase, bool &outPol);
-              void decodeOneBit(bool bit, std::vector<LbjMessage> &out);
-              void onBatchComplete(std::vector<LbjMessage> &out);
-              LbjMessage parseBasic(const std::vector<uint8_t> &nibs);
-              LbjMessage parseDetail(const std::vector<uint8_t> &nibs);
-              void emitBasic(const LbjMessage &m, std::vector<LbjMessage> &out);
-              void emitDetail(const LbjMessage &d, std::vector<LbjMessage> &out);
-          };
-          EOF
-
-          cat <<'EOF' > app/src/main/cpp/lbj_decoder.cpp
-          #include "lbj_decoder.h"
-          #include "bch.h"
-          #include <cmath>
-          #include <algorithm>
-          #include <cstring>
-
-          static constexpr double kPi = 3.14159265358979323846;
-
-          LbjDecoder::LbjDecoder(double inputSampleRate, double hardwareCenterFreq, double targetFreq)
-              : inputRate_(inputSampleRate), centerFreq_(hardwareCenterFreq), targetFreq_(targetFreq) {
-              double w = 2.0 * kPi * (targetFreq_ - centerFreq_) / inputRate_;
-              mixerStep_ = {std::cos(w), std::sin(w)};
-          }
-
-          std::vector<LbjMessage> LbjDecoder::feed(const uint8_t *iq, size_t nPairs) {
-              std::vector<LbjMessage> out;
-
-              for (size_t n = 0; n < nPairs; ++n) {
-                  double i = (double(iq[2 * n]) - 127.5) / 128.0;
-                  double q = (double(iq[2 * n + 1]) - 127.5) / 128.0;
-
-                  std::complex<double> z{i, q};
-                  z *= mixerPhase_;
-                  mixerPhase_ *= mixerStep_;
-
-                  decI_ += z.real();
-                  decQ_ += z.imag();
-                  decCount_++;
-
-                  if (decCount_ >= 5) {
-                      double ai = decI_ / decCount_;
-                      double aq = decQ_ / decCount_;
-                      decI_ = decQ_ = 0.0;
-                      decCount_ = 0;
-
-                      nowSec_ += 1.0 / 48000.0;
-                      process48k(ai, aq, out);
-                  }
-              }
-              return out;
-          }
-
-          void LbjDecoder::process48k(double i, double q, std::vector<LbjMessage> &out) {
-              double cross = prevI_ * q - prevQ_ * i;
-              double dot   = prevI_ * i + prevQ_ * q;
-              double disc  = std::atan2(cross, dot);
-              prevI_ = i;
-              prevQ_ = q;
-
-              smoothed_ = smoothed_ * 0.75 + disc * 0.25;
-
-              if (meanCount_ < 4800) {
-                  runningMean_ = (runningMean_ * meanCount_ + smoothed_) / (meanCount_ + 1);
-                  meanCount_++;
-              } else {
-                  runningMean_ = runningMean_ * 0.999 + smoothed_ * 0.001;
-              }
-
-              softBuf_.push_back(smoothed_ - runningMean_);
-              if (softBuf_.size() > 2600) {
-                  softBuf_.erase(softBuf_.begin(), softBuf_.begin() + 1200);
-              }
-
-              if (!synced_) {
-                  int phase = 0;
-                  bool pol = false;
-                  if (tryFindSync(phase, pol)) {
-                      synced_ = true;
-                      polarity_ = pol;
-                      bitPhase_ = phase;
-                      bitIndexInBatch_ = 0;
-                      shiftReg_ = 0;
-                  }
-              } else {
-                  if (bitPhase_ >= 40) {
-                      bitPhase_ -= 40;
-                      int center = int(softBuf_.size()) - 1 - bitPhase_;
-                      double s = 0.0;
-                      for (int k = -2; k <= 2; ++k) {
-                          int idx = center + k;
-                          if (idx >= 0 && idx < int(softBuf_.size())) s += softBuf_[idx];
-                      }
-                      bool bit = (s > 0) ^ polarity_;
-                      decodeOneBit(bit, out);
-                  }
-                  bitPhase_++;
-              }
-          }
-
-          bool LbjDecoder::tryFindSync(int &outPhase, bool &outPol) {
-              if (softBuf_.size() < 1320) return false;
-
-              int end = int(softBuf_.size()) - 1;
-
-              for (int phase = 0; phase < 40; ++phase) {
-                  for (int pol = 0; pol < 2; ++pol) {
-                      uint32_t word = 0;
-                      for (int k = 31; k >= 0; --k) {
-                          int center = end - phase - k * 40;
-                          double s = 0.0;
-                          for (int d = -2; d <= 2; ++d) {
-                              int idx = center + d;
-                              if (idx >= 0 && idx < int(softBuf_.size())) s += softBuf_[idx];
-                          }
-                          bool b = (s > 0);
-                          if (pol) b = !b;
-                          word = (word << 1) | (b ? 1u : 0u);
-                      }
-                      int errs = __builtin_popcount(word ^ kSyncWord);
-                      if (errs <= 3) {
-                          outPhase = phase;
-                          outPol = (pol != 0);
-                          return true;
-                      }
-                  }
-              }
-              return false;
-          }
-
-          void LbjDecoder::decodeOneBit(bool bit, std::vector<LbjMessage> &out) {
-              shiftReg_ = (shiftReg_ << 1) | (bit ? 1u : 0u);
-              bitIndexInBatch_++;
-
-              if (bitIndexInBatch_ % 32 == 0) {
-                  int cwIdx = (bitIndexInBatch_ / 32) - 1;
-                  uint32_t cw = shiftReg_;
-                  uint32_t corrected = 0;
-
-                  if (cwIdx < kBatchWords) {
-                      if (bchDecode(cw, corrected)) {
-                          codewords_[cwIdx] = corrected;
-                      } else {
-                          codewords_[cwIdx] = kIdleWord;
-                      }
-                  } else {
-                      if (__builtin_popcount(cw ^ kSyncWord) <= 3) {
-                          bitIndexInBatch_ = 0;
-                          return;
-                      }
-                      onBatchComplete(out);
-                      synced_ = false;
-                      bitIndexInBatch_ = 0;
-                  }
-              }
-          }
-
-          LbjMessage LbjDecoder::parseBasic(const std::vector<uint8_t> &nibs) {
-              LbjMessage m;
-              if (nibs.size() < 15) return m;
-
-              std::string train = trimSpaces(nibblesToChars(nibs, 0, 5));
-              std::string spd   = trimSpaces(nibblesToChars(nibs, 6, 3));
-              std::string km    = trimSpaces(nibblesToChars(nibs, 10, 5));
-
-              if (train.empty() ||
-                  train.find_first_not_of("0123456789") != std::string::npos) return m;
-              if (!spd.empty()) {
-                  if (spd.find_first_not_of("0123456789") != std::string::npos) return m;
-                  if (std::stoi(spd) > 400) return m;
-              }
-              if (km.find_first_not_of("0123456789") != std::string::npos) return m;
-
-              m.train = train;
-              m.speedKmh = spd;
-              m.kmMarker = km;
-              m.valid = true;
-              return m;
-          }
-
-          LbjMessage LbjDecoder::parseDetail(const std::vector<uint8_t> &nibs) {
-              LbjMessage d;
-              if (nibs.size() < 47) return d;
-
-              d.locoType   = trimSpaces(nibblesToChars(nibs, 4, 4));
-              d.locoSerial = trimSpaces(nibblesToChars(nibs, 8, 4));
-              d.routeHex = nibblesToHex(nibs, 14, 16);
-
-              std::string lonDeg = nibblesToChars(nibs, 30, 3);
-              std::string lonMin = nibblesToChars(nibs, 33, 6);
-              std::string latDeg = nibblesToChars(nibs, 39, 2);
-              std::string latMin = nibblesToChars(nibs, 41, 6);
-
-              auto allDigits = [](const std::string &s) {
-                  return !s.empty() && s.find_first_not_of("0123456789") == std::string::npos;
-              };
-
-              if (allDigits(lonDeg) && allDigits(lonMin) &&
-                  allDigits(latDeg) && allDigits(latMin)) {
-                  int ld = std::stoi(lonDeg);
-                  int lm = std::stoi(lonMin);
-                  int ad = std::stoi(latDeg);
-                  int am = std::stoi(latMin);
-                  if (lm < 600000 && am < 600000) {
-                      double lon = ld + (lm / 10000.0) / 60.0;
-                      double lat = ad + (am / 10000.0) / 60.0;
-                      if (lon >= 70 && lon <= 140 && lat >= 0 && lat <= 60) {
-                          d.longitude = lon;
-                          d.latitude = lat;
-                          d.positionValid = true;
-                      }
-                  }
-              }
-
-              d.valid = true;
-              return d;
-          }
-
-          void LbjDecoder::emitBasic(const LbjMessage &m, std::vector<LbjMessage> &out) {
-              out.push_back(m);
-              pendingBasic_ = m;
-              hasPendingBasic_ = true;
-              pendingTime_ = nowSec_;
-          }
-
-          void LbjDecoder::emitDetail(const LbjMessage &d, std::vector<LbjMessage> &out) {
-              if (hasPendingBasic_ && (nowSec_ - pendingTime_) <= 5.0) {
-                  LbjMessage p = pendingBasic_;
-                  p.locoType = d.locoType;
-                  p.locoSerial = d.locoSerial;
-                  p.routeHex = d.routeHex;
-                  p.longitude = d.longitude;
-                  p.latitude = d.latitude;
-                  p.positionValid = d.positionValid;
-                  p.paired = true;
-                  p.valid = true;
-                  out.push_back(p);
-                  hasPendingBasic_ = false;
-                  pendingBasic_ = LbjMessage{};
-              } else {
-                  out.push_back(d);
-              }
-          }
-
-          void LbjDecoder::onBatchComplete(std::vector<LbjMessage> &out) {
-              for (int f = 0; f < 8; ++f) {
-                  for (int sub = 0; sub < 2; ++sub) {
-                      int idx = 2 * f + sub;
-                      uint32_t cw = codewords_[idx];
-
-                      if ((cw & 0x80000000u) == 0) {
-                          uint32_t addr18 = (cw >> 13) & 0x3FFFFu;
-                          if (addr18 == kLbjAddr18) {
-                              if (f == kBasicFrame) {
-                                  std::vector<uint8_t> nibs;
-                                  for (int k = 1; k <= 3 && idx + k < kBatchWords; ++k) {
-                                      decodeDataCodewordNibbles(codewords_[idx + k], nibs);
-                                  }
-                                  LbjMessage m = parseBasic(nibs);
-                                  if (m.valid) emitBasic(m, out);
-                              } else if (f == kDetailFrame) {
-                                  std::vector<uint8_t> nibs;
-                                  for (int k = 1; k <= 10 && idx + k < kBatchWords; ++k) {
-                                      decodeDataCodewordNibbles(codewords_[idx + k], nibs);
-                                  }
-                                  LbjMessage d = parseDetail(nibs);
-                                  if (d.valid) emitDetail(d, out);
-                              }
-                          }
-                      }
-                  }
-              }
-          }
-          EOF
-
-          cat <<'EOF' > app/src/main/cpp/lbj_jni.cpp
-          #include <jni.h>
-          #include <android/log.h>
-          #include <thread>
-          #include <mutex>
-          #include <vector>
-          #include <memory>
-          #include <atomic>
-
-          #include "lbj_decoder.h"
-          #include "rtl-sdr.h"
-
-          #define LOG_TAG "LbjJni"
-          #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
-
-          extern "C" void rtlsdr_set_wrap_fd(int fd);
-
-          static std::unique_ptr<LbjDecoder> gDecoder;
-          static rtlsdr_dev_t *gDev = nullptr;
-          static std::thread gThread;
-          static std::atomic<bool> gRunning{false};
-          static std::mutex gQueueMutex;
-          static std::vector<LbjMessage> gQueue;
-
-          static void rtlsdrCallback(unsigned char *buf, uint32_t len, void *) {
-              if (!gDecoder) return;
-              auto msgs = gDecoder->feed(buf, len / 2);
-              if (!msgs.empty()) {
-                  std::lock_guard<std::mutex> lk(gQueueMutex);
-                  gQueue.insert(gQueue.end(), msgs.begin(), msgs.end());
-              }
-          }
-
-          extern "C" JNIEXPORT jint JNICALL
-          Java_com_example_lbj_LbjNative_startUsb(JNIEnv *, jobject,
-                                                  jint fd, jint pid, jint sampleRate,
-                                                  jdouble centerFreq, jdouble targetFreq) {
-              if (gRunning.load()) return -100;
-
-              rtlsdr_set_wrap_fd(fd);
-
-              int r = rtlsdr_open(&gDev, 0);
-              if (r < 0) {
-                  LOGE("rtlsdr_open failed: %d", r);
-                  return r;
-              }
-
-              r = rtlsdr_set_sample_rate(gDev, (uint32_t)sampleRate);
-              if (r < 0) LOGE("set_sample_rate: %d", r);
-
-              r = rtlsdr_set_center_freq(gDev, (uint32_t)centerFreq);
-              if (r < 0) LOGE("set_center_freq: %d", r);
-
-              rtlsdr_set_tuner_gain_mode(gDev, 0);
-              rtlsdr_reset_buffer(gDev);
-
-              gDecoder = std::make_unique<LbjDecoder>(sampleRate, centerFreq, targetFreq);
-              gRunning.store(true);
-
-              gThread = std::thread([]() {
-                  rtlsdr_read_async(gDev, rtlsdrCallback, nullptr, 0, 0);
-              });
-
-              return 0;
-          }
-
-          extern "C" JNIEXPORT void JNICALL
-          Java_com_example_lbj_LbjNative_stopUsb(JNIEnv *, jobject) {
-              if (!gRunning.load()) return;
-              gRunning.store(false);
-              if (gDev) rtlsdr_cancel_async(gDev);
-              if (gThread.joinable()) gThread.join();
-              if (gDev) {
-                  rtlsdr_close(gDev);
-                  gDev = nullptr;
-              }
-              gDecoder.reset();
-          }
-
-          extern "C" JNIEXPORT jobjectArray JNICALL
-          Java_com_example_lbj_LbjNative_pollMessages(JNIEnv *env, jobject) {
-              std::vector<LbjMessage> local;
-              {
-                  std::lock_guard<std::mutex> lk(gQueueMutex);
-                  local.swap(gQueue);
-              }
-
-              jclass cls = env->FindClass("com/example/lbj/LbjMessage");
-              if (!cls) return nullptr;
-
-              jmethodID ctor = env->GetMethodID(cls, "<init>",
-                  "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;"
-                  "Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;"
-                  "DDZZZ)V");
-
-              jobjectArray arr = env->NewObjectArray((jsize)local.size(), cls, nullptr);
-              for (size_t i = 0; i < local.size(); ++i) {
-                  auto &m = local[i];
-                  jstring train = env->NewStringUTF(m.train.c_str());
-                  jstring spd   = env->NewStringUTF(m.speedKmh.c_str());
-                  jstring km    = env->NewStringUTF(m.kmMarker.c_str());
-                  jstring ltype = env->NewStringUTF(m.locoType.c_str());
-                  jstring lser  = env->NewStringUTF(m.locoSerial.c_str());
-                  jstring rhex  = env->NewStringUTF(m.routeHex.c_str());
-
-                  jobject obj = env->NewObject(cls, ctor,
-                      train, spd, km, ltype, lser, rhex,
-                      (jdouble)m.longitude, (jdouble)m.latitude,
-                      (jboolean)m.positionValid,
-                      (jboolean)m.paired,
-                      (jboolean)m.valid);
-
-                  env->SetObjectArrayElement(arr, (jsize)i, obj);
-                  env->DeleteLocalRef(train);
-                  env->DeleteLocalRef(spd);
-                  env->DeleteLocalRef(km);
-                  env->DeleteLocalRef(ltype);
-                  env->DeleteLocalRef(lser);
-                  env->DeleteLocalRef(rhex);
-                  env->DeleteLocalRef(obj);
-              }
-              return arr;
-          }
-          EOF
-
-          gradle assembleDebug --no-daemon
-
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: lbj-otg-android7-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+        };
+        static unique_ptr<Dec> gd;static rtlsdr_dev_t*gv=nullptr;static thread gt;static atomic<bool> gr{0};static mutex gm;static vector<Msg> gq;
+        static void cb(unsigned char*b,uint32_t l,void*){if(!gd)return;auto m=gd->feed(b,l/2);if(!m.empty()){lock_guard<mutex>lk(gm);gq.insert(gq.end(),m.begin(),m.end());}}
+        extern "C" JNIEXPORT jint JNICALL Java_com_example_lbj_LbjNative_startUsb(JNIEnv*,jobject,jint fd,jint pid,jint sr,jdouble cf,jdouble tf){
+          if(gr)return -100;rtlsdr_set_wrap_fd(fd);int r=rtlsdr_open(&gv,0);if(r<0)return r;
+          rtlsdr_set_sample_rate(gv,sr);rtlsdr_set_center_freq(gv,cf);rtlsdr_set_tuner_gain_mode(gv,0);rtlsdr_reset_buffer(gv);
+          gd=make_unique<Dec>(sr,cf,tf);gr=1;gt=thread([]{rtlsdr_read_async(gv,cb,nullptr,0,0);});return 0;
+        }
+        extern "C" JNIEXPORT void JNICALL Java_com_example_lbj_LbjNative_stopUsb(JNIEnv*,jobject){if(!gr)return;gr=0;if(gv)rtlsdr_cancel_async(gv);if(gt.joinable())gt.join();if(gv){rtlsdr_close(gv);gv=nullptr;}gd.reset();}
+        extern "C" JNIEXPORT jobjectArray JNICALL Java_com_example_lbj_LbjNative_pollMessages(JNIEnv*e,jobject){
+          vector<Msg> v;{lock_guard<mutex>lk(gm);v.swap(gq);}jclass c=e->FindClass("com/example/lbj/LbjMessage");jmethodID m=e->GetMethodID(c,"<init>","(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;DDZZZ)V");jobjectArray a=e->NewObjectArray(v.size(),c,nullptr);
+          for(size_t i=0;i<v.size();++i){auto&x=v[i];jstring s1=e->NewStringUTF(x.tr.c_str()),s2=e->NewStringUTF(x.sp.c_str()),s3=e->NewStringUTF(x.km.c_str()),s4=e->NewStringUTF(x.lt.c_str()),s5=e->NewStringUTF(x.ls.c_str()),s6=e->NewStringUTF(x.rh.c_str());jobject o=e->NewObject(c,m,s1,s2,s3,s4,s5,s6,x.lon,x.lat,(jboolean)x.pv,(jboolean)x.pr,(jboolean)x.v);e->SetObjectArrayElement(a,i,o);for(auto s:{s1,s2,s3,s4,s5,s6})e->DeleteLocalRef(s);e->DeleteLocalRef(o);}return a;
+        }
+        EOF
+        gradle assembleDebug --no-daemon
+    - uses: actions/upload-artifact@v4
+      with:
+        name: lbj7-apk
+        path: app/build/outputs/apk/debug/app-debug.apk
