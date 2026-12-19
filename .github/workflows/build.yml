@@ -134,25 +134,22 @@ jobs:
         project(l C CXX)
         set(CMAKE_POSITION_INDEPENDENT_CODE ON)
         include(FetchContent)
-        set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
-        set(LIBUSB_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
-        set(LIBUSB_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-        set(LIBUSB_ENABLE_UDEV OFF CACHE BOOL "" FORCE)
-        set(LIBUSB_BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
-        set(LIBUSB_BUILD_STATIC_LIBS ON CACHE BOOL "" FORCE)
         FetchContent_Declare(libusb URL https://github.com/libusb/libusb/archive/refs/tags/v1.0.27.tar.gz)
-        FetchContent_MakeAvailable(libusb)
-        if(TARGET usb-1.0)
-          set(USB_TGT usb-1.0)
-        elseif(TARGET usb-1.0_static)
-          set(USB_TGT usb-1.0_static)
-        elseif(TARGET libusb-1.0)
-          set(USB_TGT libusb-1.0)
-        elseif(TARGET libusb)
-          set(USB_TGT libusb)
-        else()
-          message(FATAL_ERROR "No libusb target found")
-        endif()
+        FetchContent_Populate(libusb)
+        add_library(usb STATIC
+            ${libusb_SOURCE_DIR}/libusb/core.c
+            ${libusb_SOURCE_DIR}/libusb/descriptor.c
+            ${libusb_SOURCE_DIR}/libusb/hotplug.c
+            ${libusb_SOURCE_DIR}/libusb/io.c
+            ${libusb_SOURCE_DIR}/libusb/strerror.c
+            ${libusb_SOURCE_DIR}/libusb/sync.c
+            ${libusb_SOURCE_DIR}/libusb/os/events_posix.c
+            ${libusb_SOURCE_DIR}/libusb/os/threads_posix.c
+            ${libusb_SOURCE_DIR}/libusb/os/linux_usbfs.c
+            ${libusb_SOURCE_DIR}/libusb/os/linux_netlink.c
+        )
+        target_include_directories(usb PUBLIC ${libusb_SOURCE_DIR}/libusb ${libusb_SOURCE_DIR}/libusb/os)
+        target_compile_definitions(usb PRIVATE _GNU_SOURCE)
         FetchContent_Declare(rtl URL https://github.com/librtlsdr/librtlsdr/archive/refs/tags/v0.6.0.tar.gz)
         FetchContent_Populate(rtl)
         execute_process(COMMAND python3 -c [=[
@@ -208,7 +205,7 @@ jobs:
         endif()
         add_library(rtlsdr STATIC ${rtl_SOURCE_DIR}/src/librtlsdr.c ${rtl_SOURCE_DIR}/src/tuner_e4k.c ${rtl_SOURCE_DIR}/src/tuner_fc0012.c ${rtl_SOURCE_DIR}/src/tuner_fc0013.c ${rtl_SOURCE_DIR}/src/tuner_fc2580.c ${rtl_SOURCE_DIR}/src/tuner_r82xx.c)
         target_include_directories(rtlsdr PUBLIC ${rtl_SOURCE_DIR}/include ${rtl_SOURCE_DIR}/src ${libusb_SOURCE_DIR}/libusb)
-        target_link_libraries(rtlsdr PUBLIC ${USB_TGT} m)
+        target_link_libraries(rtlsdr PUBLIC usb m)
         add_library(lbjdecoder SHARED lbj_jni.cpp)
         target_compile_options(lbjdecoder PRIVATE -O2)
         target_link_libraries(lbjdecoder rtlsdr log android m)
