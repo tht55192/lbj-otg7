@@ -238,9 +238,38 @@ jobs:
         if(rv)
           message(FATAL_ERROR "patch fail")
         endif()
+        file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/rpc_stub.c" "
+        #define S(x) int x() { return 0; }
+        S(rtlsdr_rpc_is_enabled)
+        S(rtlsdr_rpc_open)
+        S(rtlsdr_rpc_close)
+        S(rtlsdr_rpc_get_center_freq)
+        S(rtlsdr_rpc_set_center_freq)
+        S(rtlsdr_rpc_get_freq_correction)
+        S(rtlsdr_rpc_set_freq_correction)
+        S(rtlsdr_rpc_get_sample_rate)
+        S(rtlsdr_rpc_set_sample_rate)
+        S(rtlsdr_rpc_get_tuner_gains)
+        S(rtlsdr_rpc_set_tuner_gain)
+        S(rtlsdr_rpc_get_tuner_gain)
+        S(rtlsdr_rpc_set_tuner_if_gain)
+        S(rtlsdr_rpc_set_tuner_gain_mode)
+        S(rtlsdr_rpc_get_tuner_type)
+        S(rtlsdr_rpc_reset_buffer)
+        S(rtlsdr_rpc_read_async)
+        S(rtlsdr_rpc_cancel_async)
+        S(rtlsdr_rpc_set_testmode)
+        S(rtlsdr_rpc_set_offset_tuning)
+        S(rtlsdr_rpc_get_xtal_freq)
+        S(rtlsdr_rpc_set_xtal_freq)
+        S(rtlsdr_rpc_get_usb_strings)
+        S(rtlsdr_rpc_read_eeprom)
+        S(rtlsdr_rpc_write_eeprom)
+        S(rtlsdr_rpc_set_bandwidth)
+        ")
         add_library(rtlsdr STATIC
             ${rtl_SOURCE_DIR}/src/librtlsdr.c
-            ${rtl_SOURCE_DIR}/src/rtlsdr_rpc.c
+            ${CMAKE_CURRENT_BINARY_DIR}/rpc_stub.c
             ${rtl_SOURCE_DIR}/src/tuner_e4k.c
             ${rtl_SOURCE_DIR}/src/tuner_fc0012.c
             ${rtl_SOURCE_DIR}/src/tuner_fc0013.c
@@ -248,7 +277,6 @@ jobs:
             ${rtl_SOURCE_DIR}/src/tuner_r82xx.c
         )
         target_include_directories(rtlsdr PUBLIC ${rtl_SOURCE_DIR}/include ${rtl_SOURCE_DIR}/src ${libusb_SOURCE_DIR}/libusb)
-        target_compile_definitions(rtlsdr PRIVATE _ENABLE_RPC)
         target_link_libraries(rtlsdr PUBLIC usb m)
         add_library(lbjdecoder SHARED lbj_jni.cpp)
         target_compile_options(lbjdecoder PRIVATE -O2)
