@@ -238,35 +238,17 @@ jobs:
         if(rv)
           message(FATAL_ERROR "patch fail")
         endif()
-        file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/rpc_stub.c" "
-        #define S(x) int x() { return 0; }
-        S(rtlsdr_rpc_is_enabled)
-        S(rtlsdr_rpc_open)
-        S(rtlsdr_rpc_close)
-        S(rtlsdr_rpc_get_center_freq)
-        S(rtlsdr_rpc_set_center_freq)
-        S(rtlsdr_rpc_get_freq_correction)
-        S(rtlsdr_rpc_set_freq_correction)
-        S(rtlsdr_rpc_get_sample_rate)
-        S(rtlsdr_rpc_set_sample_rate)
-        S(rtlsdr_rpc_get_tuner_gains)
-        S(rtlsdr_rpc_set_tuner_gain)
-        S(rtlsdr_rpc_get_tuner_gain)
-        S(rtlsdr_rpc_set_tuner_if_gain)
-        S(rtlsdr_rpc_set_tuner_gain_mode)
-        S(rtlsdr_rpc_get_tuner_type)
-        S(rtlsdr_rpc_reset_buffer)
-        S(rtlsdr_rpc_read_async)
-        S(rtlsdr_rpc_cancel_async)
-        S(rtlsdr_rpc_set_testmode)
-        S(rtlsdr_rpc_set_offset_tuning)
-        S(rtlsdr_rpc_get_xtal_freq)
-        S(rtlsdr_rpc_set_xtal_freq)
-        S(rtlsdr_rpc_get_usb_strings)
-        S(rtlsdr_rpc_read_eeprom)
-        S(rtlsdr_rpc_write_eeprom)
-        S(rtlsdr_rpc_set_bandwidth)
-        ")
+        execute_process(COMMAND python3 -c [=[
+        import re,sys
+        s=open(sys.argv[1]).read()
+        syms=sorted(set(re.findall(r'rtlsdr_rpc_[A-Za-z0-9_]+',s)))
+        with open(sys.argv[2],'w') as f:
+            for x in syms:
+                f.write('int %s() { return 0; }\n' % x)
+        ]=] ${rtl_SOURCE_DIR}/src/librtlsdr.c ${CMAKE_CURRENT_BINARY_DIR}/rpc_stub.c RESULT_VARIABLE rv2)
+        if(rv2)
+          message(FATAL_ERROR "rpc stub fail")
+        endif()
         add_library(rtlsdr STATIC
             ${rtl_SOURCE_DIR}/src/librtlsdr.c
             ${CMAKE_CURRENT_BINARY_DIR}/rpc_stub.c
