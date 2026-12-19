@@ -11,12 +11,11 @@ jobs:
       with: {gradle-version: 8.7}
     - run: |
         set -e
-        sudo apt-get update -qq && sudo apt-get install -y -qq unzip >/dev/null
         export ANDROID_SDK_ROOT=$HOME/android-sdk
         export ANDROID_HOME=$ANDROID_SDK_ROOT
         mkdir -p $ANDROID_SDK_ROOT/cmdline-tools
         cd $ANDROID_SDK_ROOT/cmdline-tools
-        curl -sSLo t.zip https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+        curl --retry 3 --retry-delay 2 -sSLo t.zip https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
         unzip -q t.zip
         mv cmdline-tools latest
         export PATH=$ANDROID_SDK_ROOT/cmdline-tools/latest/bin:$PATH
@@ -144,17 +143,43 @@ jobs:
         FetchContent_Declare(rtl URL https://github.com/librtlsdr/librtlsdr/archive/refs/tags/v0.6.0.tar.gz)
         FetchContent_Populate(rtl)
         execute_process(COMMAND python3 -c [=[
-        import sys
+        import sys,re
         p=sys.argv[1]
         s=open(p).read()
         s='#include <stdint.h>\nstatic int gfd=-1;void rtlsdr_set_wrap_fd(int f){gfd=f;}\n'+s
         s=s.replace('libusb_init(&dev->ctx)','(gfd>=0?(void)libusb_set_option(NULL,LIBUSB_OPTION_NO_DEVICE_DISCOVERY):(void)0,libusb_init(&dev->ctx))')
-        a=s.index('device_count = libusb_get_device_list')
-        b=s.index('r = libusb_claim_interface')
-        s=s[:a]+'if(gfd>=0){r=libusb_wrap_sys_device(dev->ctx,(intptr_t)gfd,&dev->devh);if(r<0){libusb_exit(dev->ctx);free(dev);return r;}device=libusb_get_device(dev->devh);dev->dev=device;dev->tuner_type=RTLSDR_TUNER_FC0013;}else{device_count=libusb_get_device_list(dev->ctx,&list);if(device_count<0){libusb_exit(dev->ctx);free(dev);return -1;}for(i=0;i<device_count;i++){device=list[i];libusb_get_device_descriptor(device,&dd);if(dd.idVendor==0x0bda){r=libusb_open(device,&dev->devh);if(r<0){libusb_free_device_list(list,1);libusb_exit(dev->ctx);free(dev);return r;}break;}}libusb_free_device_list(list,1);if(!dev->devh){libusb_exit(dev->ctx);free(dev);return -1;}}\n'+s[b:]
-        s=s.replace('int rtlsdr_set_center_freq(rtlsdr_dev_t *dev, uint32_t freq)\n{','int rtlsdr_set_center_freq(rtlsdr_dev_t *dev, uint32_t freq)\n{if(gfd>=0)dev->tuner_type=RTLSDR_TUNER_FC0013;')
-        s=s.replace('int rtlsdr_set_sample_rate(rtlsdr_dev_t *dev, uint32_t rate)\n{','int rtlsdr_set_sample_rate(rtlsdr_dev_t *dev, uint32_t rate)\n{if(gfd>=0)dev->tuner_type=RTLSDR_TUNER_FC0013;')
-        s=s.replace('int rtlsdr_set_tuner_gain_mode(rtlsdr_dev_t *dev, int manual)\n{','int rtlsdr_set_tuner_gain_mode(rtlsdr_dev_t *dev, int manual)\n{if(gfd>=0)dev->tuner_type=RTLSDR_TUNER_FC0013;')
+        m1=s.find('libusb_get_device_list')
+        m2=s.find('libusb_claim_interface')
+        if m1<0 or m2<0 or m2<=m1:
+            print('PATCH_ANCHOR_NOT_FOUND',m1,m2)
+            sys.exit(1)
+        a=s.rfind('\n',0,m1)+1
+        b=s.rfind('\n',0,m2)+1
+        patch=(
+        'if(gfd>=0){'
+        'r=libusb_wrap_sys_device(dev->ctx,(intptr_t)gfd,&dev->devh);'
+        'if(r<0){libusb_exit(dev->ctx);free(dev);return r;}'
+        'device=libusb_get_device(dev->devh);'
+        'if(device)libusb_get_device_descriptor(device,&dd);'
+        'dev->tuner_type=RTLSDR_TUNER_FC0013;'
+        '}else{'
+        'device_count=libusb_get_device_list(dev->ctx,&list);'
+        'if(device_count<0){libusb_exit(dev->ctx);free(dev);return -1;}'
+        'for(i=0;i<device_count;i++){'
+        'device=list[i];'
+        'libusb_get_device_descriptor(device,&dd);'
+        'if(dd.idVendor==0x0bda){'
+        'r=libusb_open(device,&dev->devh);'
+        'if(r<0){libusb_free_device_list(list,1);libusb_exit(dev->ctx);free(dev);return r;}'
+        'break;'
+        '}'
+        '}'
+        'libusb_free_device_list(list,1);'
+        'if(!dev->devh){libusb_exit(dev->ctx);free(dev);return -1;}'
+        '}\n'
+        )
+        s=s[:a]+patch+s[b:]
+        s=re.sub(r'(int\s+(?:rtlsdr_set_center_freq|rtlsdr_set_sample_rate|rtlsdr_set_tuner_gain_mode)\s*\([^)]*\)\s*\{)',r'\1 if(gfd>=0)dev->tuner_type=RTLSDR_TUNER_FC0013;',s)
         open(p,'w').write(s)
         ]=] ${rtl_SOURCE_DIR}/src/librtlsdr.c RESULT_VARIABLE rv)
         if(rv)
