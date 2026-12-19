@@ -136,6 +136,29 @@ jobs:
         include(FetchContent)
         FetchContent_Declare(libusb URL https://github.com/libusb/libusb/archive/refs/tags/v1.0.27.tar.gz)
         FetchContent_Populate(libusb)
+        file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/config.h" "
+        #define OS_LINUX 1
+        #define PLATFORM_LINUX 1
+        #define USBI_OS_HANDLES_TIMEOUT 1
+        #define USBI_TIMERFD_AVAILABLE 1
+        #define HAVE_CLOCK_GETTIME 1
+        #define HAVE_EVENTFD 1
+        #define HAVE_GETTIMEOFDAY 1
+        #define HAVE_NFDS_T 1
+        #define HAVE_POLL_H 1
+        #define HAVE_PTHREAD_H 1
+        #define HAVE_SIGACTION 1
+        #define HAVE_STRUCT_TIMESPEC 1
+        #define HAVE_SYS_TIME_H 1
+        #define HAVE_SYS_TYPES_H 1
+        #define HAVE_TIMERFD 1
+        #define HAVE_ASM_TYPES_H 1
+        #define HAVE_SYS_IOCTL_H 1
+        #define HAVE_SYS_STAT_H 1
+        #define HAVE_SYS_RESOURCE_H 1
+        #define HAVE_SYS_SIGNAL_H 1
+        #define ENABLE_LOGGING 1
+        ")
         add_library(usb STATIC
             ${libusb_SOURCE_DIR}/libusb/core.c
             ${libusb_SOURCE_DIR}/libusb/descriptor.c
@@ -148,7 +171,7 @@ jobs:
             ${libusb_SOURCE_DIR}/libusb/os/linux_usbfs.c
             ${libusb_SOURCE_DIR}/libusb/os/linux_netlink.c
         )
-        target_include_directories(usb PUBLIC ${libusb_SOURCE_DIR}/libusb ${libusb_SOURCE_DIR}/libusb/os)
+        target_include_directories(usb PUBLIC ${CMAKE_CURRENT_BINARY_DIR} ${libusb_SOURCE_DIR}/libusb ${libusb_SOURCE_DIR}/libusb/os)
         target_compile_definitions(usb PRIVATE _GNU_SOURCE)
         FetchContent_Declare(rtl URL https://github.com/librtlsdr/librtlsdr/archive/refs/tags/v0.6.0.tar.gz)
         FetchContent_Populate(rtl)
