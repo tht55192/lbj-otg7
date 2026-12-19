@@ -238,8 +238,17 @@ jobs:
         if(rv)
           message(FATAL_ERROR "patch fail")
         endif()
-        add_library(rtlsdr STATIC ${rtl_SOURCE_DIR}/src/librtlsdr.c ${rtl_SOURCE_DIR}/src/tuner_e4k.c ${rtl_SOURCE_DIR}/src/tuner_fc0012.c ${rtl_SOURCE_DIR}/src/tuner_fc0013.c ${rtl_SOURCE_DIR}/src/tuner_fc2580.c ${rtl_SOURCE_DIR}/src/tuner_r82xx.c)
+        add_library(rtlsdr STATIC
+            ${rtl_SOURCE_DIR}/src/librtlsdr.c
+            ${rtl_SOURCE_DIR}/src/rtlsdr_rpc.c
+            ${rtl_SOURCE_DIR}/src/tuner_e4k.c
+            ${rtl_SOURCE_DIR}/src/tuner_fc0012.c
+            ${rtl_SOURCE_DIR}/src/tuner_fc0013.c
+            ${rtl_SOURCE_DIR}/src/tuner_fc2580.c
+            ${rtl_SOURCE_DIR}/src/tuner_r82xx.c
+        )
         target_include_directories(rtlsdr PUBLIC ${rtl_SOURCE_DIR}/include ${rtl_SOURCE_DIR}/src ${libusb_SOURCE_DIR}/libusb)
+        target_compile_definitions(rtlsdr PRIVATE _ENABLE_RPC)
         target_link_libraries(rtlsdr PUBLIC usb m)
         add_library(lbjdecoder SHARED lbj_jni.cpp)
         target_compile_options(lbjdecoder PRIVATE -O2)
