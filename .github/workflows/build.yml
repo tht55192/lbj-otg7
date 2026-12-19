@@ -11,6 +11,7 @@ jobs:
       with: {gradle-version: 8.7}
     - run: |
         set -e
+        sudo apt-get update -qq && sudo apt-get install -y -qq unzip >/dev/null
         export ANDROID_SDK_ROOT=$HOME/android-sdk
         export ANDROID_HOME=$ANDROID_SDK_ROOT
         mkdir -p $ANDROID_SDK_ROOT/cmdline-tools
@@ -40,6 +41,7 @@ jobs:
         android{
           namespace 'com.example.lbj'
           compileSdk 34
+          ndkVersion "25.2.9519653"
           defaultConfig{
             applicationId 'com.example.lbj'
             minSdk 24
@@ -145,15 +147,19 @@ jobs:
         import sys
         p=sys.argv[1]
         s=open(p).read()
-        s=s.replace('#include "rtl-sdr.h"','#include "rtl-sdr.h"\n#include <stdint.h>\nstatic int gfd=-1;void rtlsdr_set_wrap_fd(int f){gfd=f;}')
-        s=s.replace('libusb_init(&dev->ctx);','if(gfd>=0)libusb_set_option(NULL,LIBUSB_OPTION_NO_DEVICE_DISCOVERY);libusb_init(&dev->ctx);')
+        s='#include <stdint.h>\nstatic int gfd=-1;void rtlsdr_set_wrap_fd(int f){gfd=f;}\n'+s
+        s=s.replace('libusb_init(&dev->ctx)','(gfd>=0?(void)libusb_set_option(NULL,LIBUSB_OPTION_NO_DEVICE_DISCOVERY):(void)0,libusb_init(&dev->ctx))')
         a=s.index('device_count = libusb_get_device_list')
         b=s.index('r = libusb_claim_interface')
-        s=s[:a]+'if(gfd>=0){r=libusb_wrap_sys_device(dev->ctx,(intptr_t)gfd,&dev->devh);if(r<0){libusb_exit(dev->ctx);free(dev);return r;}}else{device_count=libusb_get_device_list(dev->ctx,&list);if(device_count<0){libusb_exit(dev->ctx);free(dev);return -1;}for(i=0;i<device_count;i++){device=list[i];libusb_get_device_descriptor(device,&dd);if(dd.idVendor==0x0bda){r=libusb_open(device,&dev->devh);if(r<0){libusb_free_device_list(list,1);libusb_exit(dev->ctx);free(dev);return r;}break;}}libusb_free_device_list(list,1);if(!dev->devh){libusb_exit(dev->ctx);free(dev);return -1;}}\n'+s[b:]
-        s=s.replace('enum rtlsdr_tuner rtlsdr_get_tuner_type(rtlsdr_dev_t *dev)\n{','enum rtlsdr_tuner rtlsdr_get_tuner_type(rtlsdr_dev_t *dev)\n{if(gfd>=0)return RTLSDR_TUNER_FC0013;')
+        s=s[:a]+'if(gfd>=0){r=libusb_wrap_sys_device(dev->ctx,(intptr_t)gfd,&dev->devh);if(r<0){libusb_exit(dev->ctx);free(dev);return r;}device=libusb_get_device(dev->devh);dev->dev=device;dev->tuner_type=RTLSDR_TUNER_FC0013;}else{device_count=libusb_get_device_list(dev->ctx,&list);if(device_count<0){libusb_exit(dev->ctx);free(dev);return -1;}for(i=0;i<device_count;i++){device=list[i];libusb_get_device_descriptor(device,&dd);if(dd.idVendor==0x0bda){r=libusb_open(device,&dev->devh);if(r<0){libusb_free_device_list(list,1);libusb_exit(dev->ctx);free(dev);return r;}break;}}libusb_free_device_list(list,1);if(!dev->devh){libusb_exit(dev->ctx);free(dev);return -1;}}\n'+s[b:]
+        s=s.replace('int rtlsdr_set_center_freq(rtlsdr_dev_t *dev, uint32_t freq)\n{','int rtlsdr_set_center_freq(rtlsdr_dev_t *dev, uint32_t freq)\n{if(gfd>=0)dev->tuner_type=RTLSDR_TUNER_FC0013;')
+        s=s.replace('int rtlsdr_set_sample_rate(rtlsdr_dev_t *dev, uint32_t rate)\n{','int rtlsdr_set_sample_rate(rtlsdr_dev_t *dev, uint32_t rate)\n{if(gfd>=0)dev->tuner_type=RTLSDR_TUNER_FC0013;')
+        s=s.replace('int rtlsdr_set_tuner_gain_mode(rtlsdr_dev_t *dev, int manual)\n{','int rtlsdr_set_tuner_gain_mode(rtlsdr_dev_t *dev, int manual)\n{if(gfd>=0)dev->tuner_type=RTLSDR_TUNER_FC0013;')
         open(p,'w').write(s)
         ]=] ${rtl_SOURCE_DIR}/src/librtlsdr.c RESULT_VARIABLE rv)
-        if(rv) message(FATAL_ERROR "patch fail")
+        if(rv)
+          message(FATAL_ERROR "patch fail")
+        endif()
         add_library(rtlsdr STATIC ${rtl_SOURCE_DIR}/src/librtlsdr.c ${rtl_SOURCE_DIR}/src/tuner_e4k.c ${rtl_SOURCE_DIR}/src/tuner_fc0012.c ${rtl_SOURCE_DIR}/src/tuner_fc0013.c ${rtl_SOURCE_DIR}/src/tuner_fc2580.c ${rtl_SOURCE_DIR}/src/tuner_r82xx.c)
         target_include_directories(rtlsdr PUBLIC ${rtl_SOURCE_DIR}/include ${rtl_SOURCE_DIR}/src ${libusb_SOURCE_DIR}/libusb)
         target_link_libraries(rtlsdr PUBLIC usb-1.0 m)
@@ -178,6 +184,7 @@ jobs:
         void rtlsdr_set_wrap_fd(int);
         }
         using namespace std;
+        constexpr double KPI=3.14159265358979323846;
         constexpr uint32_t SYNC=0x7CD215D8,IDLE=0x7A89C197,ADDR=1234000>>3;
         struct Msg{string tr,sp,km,lt,ls,rh;double lon=0,lat=0;bool pv=0,pr=0,v=0;};
         static uint32_t pm(uint32_t v){uint32_t r=v&0x7FFFFFFF;for(int i=30;i>=10;--i)if(r&(1u<<i))r^=(0x769u<<(i-10));return r&0x3FF;}
@@ -195,7 +202,7 @@ jobs:
         static string tr(string s){while(!s.empty()&&s.front()==' ')s.erase(0,1);while(!s.empty()&&s.back()==' ')s.pop_back();return s;}
         struct Dec{
           double ir,cf,tf;complex<double> ph{1,0},st;double di=0,dq=0,pi=0,pq=0,sm=0,rm=0,ns=0,pt=0;int dc=0,mc=0,bp=0,bi=0;vector<double>sb;bool sy=0,pol=0,hb=0;uint32_t reg=0,w[16]{};Msg pb;
-          Dec(double a,double b,double c):ir(a),cf(b),tf(c){double x=2*M_PI*(tf-cf)/ir;st={cos(x),sin(x)};}
+          Dec(double a,double b,double c):ir(a),cf(b),tf(c){double x=2*KPI*(tf-cf)/ir;st={cos(x),sin(x)};}
           vector<Msg> feed(const uint8_t*q,size_t n){
             vector<Msg> o;
             for(size_t k=0;k<n;++k){
@@ -223,7 +230,7 @@ jobs:
             if(++bi%32==0){
               int k=bi/32-1;uint32_t f;
               if(k<16)w[k]=bch(r,f)?f:IDLE;
-              else{flush(o);bi=0;sy=__builtin_popcount(r^SYNC)<=3;}
+              else{flush(o);bi=0;sy=0;}
             }
           }
           void flush(vector<Msg>&o){
