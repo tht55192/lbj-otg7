@@ -139,10 +139,7 @@ jobs:
         file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/config.h" "
         #define OS_LINUX 1
         #define PLATFORM_LINUX 1
-        #define USBI_OS_HANDLES_TIMEOUT 1
-        #define USBI_TIMERFD_AVAILABLE 1
         #define HAVE_CLOCK_GETTIME 1
-        #define HAVE_EVENTFD 1
         #define HAVE_GETTIMEOFDAY 1
         #define HAVE_NFDS_T 1
         #define HAVE_POLL_H 1
@@ -151,12 +148,23 @@ jobs:
         #define HAVE_STRUCT_TIMESPEC 1
         #define HAVE_SYS_TIME_H 1
         #define HAVE_SYS_TYPES_H 1
-        #define HAVE_TIMERFD 1
         #define HAVE_ASM_TYPES_H 1
         #define HAVE_SYS_IOCTL_H 1
         #define HAVE_SYS_STAT_H 1
         #define HAVE_SYS_RESOURCE_H 1
         #define HAVE_SYS_SIGNAL_H 1
+        #define HAVE_UNISTD_H 1
+        #define HAVE_FCNTL_H 1
+        #define HAVE_ERRNO_H 1
+        #define HAVE_STRING_H 1
+        #define HAVE_STDLIB_H 1
+        #define HAVE_STDIO_H 1
+        #define HAVE_INTTYPES_H 1
+        #define HAVE_STDINT_H 1
+        #define HAVE_LIMITS_H 1
+        #define HAVE_SIGNAL_H 1
+        #define HAVE_SYS_EVENTFD_H 1
+        #define HAVE_SYS_TIMERFD_H 1
         #define ENABLE_LOGGING 1
         ")
         add_library(usb STATIC
@@ -323,7 +331,16 @@ jobs:
           for(size_t i=0;i<v.size();++i){auto&x=v[i];jstring s1=e->NewStringUTF(x.tr.c_str()),s2=e->NewStringUTF(x.sp.c_str()),s3=e->NewStringUTF(x.km.c_str()),s4=e->NewStringUTF(x.lt.c_str()),s5=e->NewStringUTF(x.ls.c_str()),s6=e->NewStringUTF(x.rh.c_str());jobject o=e->NewObject(c,m,s1,s2,s3,s4,s5,s6,x.lon,x.lat,(jboolean)x.pv,(jboolean)x.pr,(jboolean)x.v);e->SetObjectArrayElement(a,i,o);for(auto s:{s1,s2,s3,s4,s5,s6})e->DeleteLocalRef(s);e->DeleteLocalRef(o);}return a;
         }
         EOF
-        gradle assembleDebug --no-daemon
+        set +e
+        gradle assembleDebug --no-daemon > /tmp/build.log 2>&1
+        RC=$?
+        set -e
+        if [ $RC -ne 0 ]; then
+          echo "=== BUILD FAILED ==="
+          grep -n -i -E "error:|fatal error:|FAILED:|What went wrong" /tmp/build.log | tail -n 30 || true
+          tail -n 15 /tmp/build.log
+          exit $RC
+        fi
     - uses: actions/upload-artifact@v4
       with:
         name: lbj7-apk
